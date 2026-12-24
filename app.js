@@ -6,10 +6,10 @@
   const guarda = (k, v) => { try { v === null ? delete localStorage['truco_' + k] : localStorage['truco_' + k] = JSON.stringify(v); } catch { } };
 
   const BOTS = ['Cacho', 'Beba', 'Tito', 'Chola', 'Rulo', 'Nelly'];
-  const cfg = Object.assign({ n: 2, nom: ['', '', '', '', '', ''], hum: [1, 0, 0, 0, 0, 0], canta: 'todo', vel: 1, tab: 'local' }, lee('cfg', {}));
+  const cfg = Object.assign({ n: 2, nom: ['', '', '', '', '', ''], hum: [1, 0, 0, 0, 0, 0], canta: 'todo',  vel: 1, tab: 'local' }, lee('cfg', {}));
   // rol: null | 'local' | 'host' | 'guest'
   let G = null, rol = null, cod = '', sala = null, me = 0, tapado = false, visto = 0, timer = 0, tVerso = 0, verso = null, aviso = '', mandada = -1, yaJugadas = new Set();
-  let ultimoAct = {}, miDoc = null, girada = -1, hora = {};
+  let cid = '', k = 0, espera = {}, red = true, girada = -1, hora = {};
 
   /* ---------- voz y sonido ---------- */
   let tts = null, ac = null;
@@ -44,7 +44,7 @@
   }
 
   /* ---------- quién soy, a quién le toca ---------- */
-  const mio = s => G.tipo[s] === 'human' && (rol === 'local' ? true : G.who[s] === Net.cid);
+  const mio = s => G.tipo[s] === 'human' && (rol === 'local' ? true : G.who[s] === cid);
   const mias = () => G.nom.map((_, s) => s).filter(mio);
   const equipo = t => {
     if (G.n === 2) return G.nom[t];
@@ -55,33 +55,32 @@
   function jugar(a, s = me) {
     if (rol === 'guest') {
       if (mandada === G.seq) return;
-      mandada = G.seq; miDoc = { ...miDoc, act: { seq: G.seq, a, s } };
-      Net.poner('mesas/' + cod + '/gente/' + Net.cid, miDoc, fallo).then(() => setTimeout(() => { if (G && mandada === G.seq) { mandada = -1; pintar(); } }, 6000));
+      const q = mandada = G.seq;
+      Net.enviar(1, { t: 'j', id: cid, q, s, a });
+      setTimeout(() => { if (G && mandada === q) { mandada = -1; pintar(); } }, 6000);
       pintar(); return;
     }
-    if (T.act(G, s, a)) cambio();
+    hacer(s, a);
   }
-  function cambio() {
+  // Única puerta de cambios en quien maneja la partida: aplica, avisa a la mesa y repinta.
+  function hacer(s, a) {
+    if (!T.aplicar(G, s, a)) return false;
+    if (rol === 'host') Net.enviar(0, { t: 'x', k: k++, s, a });
     if (rol === 'local') guarda('partida', G);
-    if (rol === 'host') { sala.G = G; publicar(); }
     novedades(); pintar(); programar();
-  }
-  const publicar = () => Net.poner('mesas/' + cod, { j: JSON.stringify(sala) }, fallo);
-  function fallo(e) {
-    aviso = /denied|permission|forbid|not_allowed/i.test((e?.code || '') + (e?.message || '')) ? 'No tenés permiso para escribir en esta mesa. Pedile a quien la compartió acceso de colaborador.' : 'No se pudo guardar la jugada. Revisá la conexión y probá de nuevo.';
-    mandada = -1; G ? pintar() : rol ? sala && lobby() : inicio();
+    return true;
   }
   function programar() {
     clearTimeout(timer);
     if (!G || rol === 'guest') return;
     const esperaVerso = Math.max(0, tVerso - Date.now());
-    if (G.fase === 'finMano' && G.modo === 'punta' && !G.r.seats.some(s => G.tipo[s] === 'human')) { timer = setTimeout(() => { T.seguir(G); G.seq++; cambio(); }, 3200 / cfg.vel + esperaVerso); return; }
+    if (G.fase === 'finMano' && G.modo === 'punta' && !G.r.seats.some(s => G.tipo[s] === 'human')) { timer = setTimeout(() => { hacer(-1, 'seguir'); }, 3200 / cfg.vel + esperaVerso); return; }
     if (G.fase !== 'juego') return;
     const as = T.actores(G);
     if (!as.length || as.some(s => G.tipo[s] === 'human')) return;
     const s = as[0], a = T.bot(G, s), r = G.r;
     const pausa = r.bazas[r.bazas.length - 1].length === 0 && r.res.length ? 700 : 0;
-    const g0 = G, q0 = G.seq, tirar = () => { if (G !== g0 || G.seq !== q0) return; if (pend) { timer = setTimeout(tirar, 120); return; } if (T.act(G, s, a)) cambio(); };
+    const g0 = G, q0 = G.seq, tirar = () => { if (G !== g0 || G.seq !== q0) return; if (pend) { timer = setTimeout(tirar, 120); return; } hacer(s, a); };
     timer = setTimeout(tirar, (900 + pausa + Math.random() * 500) / cfg.vel + esperaVerso);
   }
   function novedades() {
@@ -97,17 +96,19 @@
   }
 
   /* ---------- inicio ---------- */
+  let invitado = (new URLSearchParams(location.search).get('sala') || '').toUpperCase().replace(/[^A-Z2-9]/g, '').slice(0, 5);
+  if (invitado) cfg.tab = 'linea';
+  const olvidarInvitacion = () => { invitado = ''; try { history.replaceState(null, '', location.pathname); } catch { } };
   function inicio() {
     capa.innerHTML = '';
     const g = lee('partida', null), on = lee('mesa', null);
-    const linea = Net.db ? `<div class="fila"><button class="p" data-do="crear">Abrir una mesa</button></div>
-      <div class="fila"><input id="codigo" maxlength="4" placeholder="Código de la mesa" aria-label="Código de la mesa" autocapitalize="characters" autocomplete="off" style="flex:1 1 160px;width:auto"><button data-do="unirse">Sentarme</button></div>
-      <p class="nota">Cada quien juega desde su dispositivo con esta misma página. Compartila y pasá el código.</p>`
-      : `<p>${Net.db === undefined ? 'Conectando…' : 'Las mesas en línea funcionan abriendo esta página en claude.ai con la sesión iniciada. Acá podés jugar en este dispositivo.'}</p>`;
+    const linea = `${invitado ? `<p>Te invitaron a la mesa <b>${esc(invitado)}</b>. Poné tu nombre y sentate.</p>` : '<button class="p" data-do="crear">Abrir una mesa</button><p class="nota">¿Te pasaron un código?</p>'}
+      <div class="fila"><input id="codigo" maxlength="5" placeholder="Código de la mesa" aria-label="Código de la mesa" autocapitalize="characters" autocomplete="off" value="${esc(invitado)}" style="flex:1 1 160px;width:auto"><button class="${invitado ? 'p' : ''}" data-do="unirse">Sentarme</button></div>
+      <p class="nota">Cada quien juega desde su teléfono o computadora, con cualquier conexión. Las sillas libres las ocupa la máquina.</p>`;
     app.innerHTML = `<div class="inicio"><div class="poster"><div class="abanico">${['7o', '7e', '1b', '1e'].map((c, i) => carta(c).replace('<svg ', `<svg style="transform:rotate(${-33 + i * 22}deg)" `)).join('')}</div></div>
     <div class="panel"><h1>Truco argentino</h1><p>A 30 puntos. Se vota la flor, se tira la moneda y a jugar.</p>
-    ${g && g.fase !== 'fin' ? `<button class="p" data-do="retomar">Seguir la partida guardada (${g.pts.join(' a ')})</button>` : ''}
-    ${on && Net.db ? `<button class="p" data-do="volver">Volver a la mesa ${esc(on.cod)}</button>` : ''}
+    ${g && g.v === 2 && g.fase !== 'fin' ? `<button class="p" data-do="retomar">Seguir la partida guardada (${g.pts.join(' a ')})</button>` : ''}
+    ${on ? `<button class="p" data-do="volver">Volver a la mesa ${esc(on.cod)}</button>` : ''}
     <div class="seg" role="group" aria-label="Modalidad">${[2, 4, 6].map(n => `<button data-n="${n}" aria-pressed="${cfg.n === n}">${n / 2} vs ${n / 2}</button>`).join('')}</div>
     <div class="seg" role="group" aria-label="Dónde se juega"><button data-tab="local" aria-pressed="${cfg.tab === 'local'}">En este dispositivo</button><button data-tab="linea" aria-pressed="${cfg.tab === 'linea'}">En línea</button></div>
     ${cfg.tab === 'local' ? `<div class="asientos">${Array.from({ length: cfg.n }, (_, i) => `<div class="asiento"><i class="dot t${i % 2}"></i><input id="nom${i}" data-nom="${i}" maxlength="14" autocomplete="off" aria-label="Nombre del jugador ${i + 1}" placeholder="${cfg.hum[i] ? 'Jugador ' + (i + 1) : BOTS[i]}" value="${esc(cfg.nom[i])}"><button class="${cfg.hum[i] ? 'p' : 'g'}" data-hum="${i}" ${i ? '' : 'disabled'} style="width:104px">${cfg.hum[i] ? 'Persona' : 'Máquina'}</button></div>`).join('')}</div>
@@ -118,83 +119,106 @@
   function arrancar(g, r) { G = g; rol = r; visto = G.evId; verso = null; tVerso = 0; mandada = -1; me = mias()[0] ?? 0; tapado = false; yaJugadas = new Set(); girada = -1; aviso = ''; pintar(); programar(); }
   function salir() {
     clearTimeout(timer);
-    if (rol === 'guest' && miDoc) Net.poner('mesas/' + cod + '/gente/' + Net.cid, { ...miDoc, fuera: true });
-    if (rol === 'host') { sala.cerrada = true; publicar(); }
+    if (rol === 'guest') { const c = cod; Net.enviar(1, { t: 'chau', id: cid }).then(() => { if (!rol && Net.cod === c) Net.cortar(); }); }
+    if (rol === 'host') { Net.cortar(); Net.borrar(cod); }
     if (rol !== 'local') guarda('mesa', null);
-    Net.cortar(); G = null; rol = null; sala = null; verso = null; aviso = ''; callar();
+    G = null; rol = null; sala = null; verso = null; aviso = ''; callar();
     inicio();
   }
 
-  /* ---------- en línea ---------- */
-  const miNom = () => cfg.nom[0].trim() || 'Jugador';
+  /* ---------- en línea ----------
+     Quien abre la mesa ordena todo y publica: sala (sillas), ini (semilla), x (jugadas). Los invitados
+     mandan hola, j (jugada) y chau. Cada dispositivo reproduce la partida; recargar la reconstruye. */
+  const limpio = s => String(s || '').replace(/["\\\u0000-\u001f]/g, '').trim().slice(0, 14) || 'Jugador';
+  const miNom = () => limpio(cfg.nom[0]);
+  Net.onRed = ok => { if (red !== ok) { red = ok; if (rol && rol !== 'local') { G ? pintar() : sala && lobby(); } } };
+  const avisarSala = () => Net.enviar(0, { t: 'sala', k: k++, n: sala.n, si: sala.sillas.map(x => x ? [x.id, x.nom] : 0) });
+  function volverConAviso(t) { clearTimeout(timer); Net.cortar(); guarda('mesa', null); rol = null; sala = null; G = null; verso = null; callar(); aviso = t; inicio(); }
   async function crear() {
-    aviso = ''; cod = Net.codigo(); rol = 'host';
-    sala = { n: cfg.n, sillas: Array(cfg.n).fill(null), G: null };
-    sala.sillas[0] = { id: Net.cid, nom: miNom() };
-    guarda('mesa', { cod, host: true });
-    publicar(); ultimoAct = {}; escucharHost(); lobby();
+    aviso = ''; const n = cfg.n; app.innerHTML = '<div class="panel" style="margin:auto"><h1>Abriendo la mesa…</h1></div>';
+    try { cod = await Net.crear(n); } catch { aviso = 'No se pudo abrir la mesa. Revisá la conexión y probá de nuevo.'; return inicio(); }
+    cid = Net.id(); rol = 'host'; k = 0; sala = { n, sillas: Array(n).fill(null) }; sala.sillas[0] = { id: cid, nom: miNom() };
+    guarda('mesa', { cod, cid, host: true });
+    conectar(); avisarSala(); lobby();
   }
-  function escucharHost() {
-    Net.gente(cod, ps => {
-      if (rol !== 'host') return;
-      let camb = false;
-      for (const p of ps) {
-        const id = String(p.id), nom = String(p.nom || 'Jugador').slice(0, 14);
-        let i = sala.sillas.findIndex(x => x && x.id === id);
-        if (p.fuera) { if (i > 0) { if (G) { if (G.tipo[i] === 'human') { G.tipo[i] = 'bot'; if (G.fase === 'voto') revisarVoto(); } } sala.sillas[i] = null; camb = true; } continue; }
-        if (!G) {
-          const q = Number.isInteger(p.silla) ? p.silla : -1;
-          if (i < 0) { const l = sala.sillas[q] === null ? q : sala.sillas.indexOf(null); if (l > 0) { sala.sillas[l] = { id, nom }; camb = true; } }
-          else if (q > 0 && q !== i && sala.sillas[q] === null) { sala.sillas[q] = sala.sillas[i]; sala.sillas[i] = null; camb = true; }
-          else if (sala.sillas[i].nom !== nom) { sala.sillas[i].nom = nom; camb = true; }
-        } else if (p.act && (p.act.seq === G.seq || G.fase === 'voto' && p.act.seq >= G.voto0 && ['con', 'sin'].includes(p.act.a))) {
-          const s = p.act.s | 0;
-          if (G.who[s] === id && G.tipo[s] === 'human' && T.act(G, s, String(p.act.a))) camb = true;
-        }
-      }
-      if (camb) { if (G) cambio(); else { publicar(); lobby(); } }
-    }, fallo);
-  }
-  function revisarVoto() { // alguien se fue sin votar: vota cualquiera de los que quedan otra vez
-    const s = G.tipo.findIndex((t, i) => t === 'human' && i in G.votos);
-    if (s >= 0 && !G.tipo.some((t, i) => t === 'human' && !(i in G.votos))) { const v = G.votos[s]; delete G.votos[s]; T.act(G, s, v); }
+  async function entrar(id) {
+    const c = cod; app.innerHTML = `<div class="panel" style="margin:auto"><h1>Mesa ${esc(c)}</h1><p>Buscando la mesa…</p></div>`;
+    try { if (!await Net.existe(c)) return volverConAviso('No hay ninguna mesa con ese código, o ya se cerró.'); }
+    catch { aviso = 'No se pudo entrar. Revisá la conexión y probá de nuevo.'; return inicio(); }
+    cid = id || Net.id(); rol = 'guest'; k = 0; sala = null; olvidarInvitacion();
+    guarda('mesa', { cod: c, cid });
+    conectar(); Net.enviar(1, { t: 'hola', id: cid, nom: miNom(), silla: -1 });
   }
   async function volver() {
-    const m = lee('mesa', null); if (!m) return;
-    cod = m.cod;
-    if (!m.host) return entrar();
-    try {
-      const s = await Net.db.doc('mesas/' + cod).get();
-      if (!s.exists) throw 0;
-      sala = JSON.parse(s.data().j); rol = 'host'; escucharHost();
-      sala.G ? arrancar(sala.G, 'host') : lobby();
-    } catch { guarda('mesa', null); aviso = 'Esa mesa ya no está.'; inicio(); }
+    const m = lee('mesa', null); if (!m?.cid) { guarda('mesa', null); return inicio(); }
+    cod = m.cod; aviso = '';
+    if (!m.host) return entrar(m.cid);
+    try { if (!await Net.existe(cod)) return volverConAviso('Esa mesa ya se cerró.'); } catch { aviso = 'No se pudo volver a la mesa. Revisá la conexión y probá de nuevo.'; return inicio(); }
+    cid = m.cid; rol = 'host'; k = 0; sala = null; conectar();
   }
-  function entrar() {
-    rol = 'guest'; miDoc = { nom: miNom(), silla: -1, act: null, fuera: false }; let visto1 = false;
-    const lim = setTimeout(() => { if (!sala && rol === 'guest') noHay(); }, 10000);
-    const noHay = () => { clearTimeout(lim); guarda('mesa', null); Net.cortar(); rol = null; sala = null; G = null; aviso = 'No encontré esa mesa, o ya se cerró.'; inicio(); };
-    sala = null; app.innerHTML = `<div class="panel" style="margin:auto"><h1>Mesa ${esc(cod)}</h1><p>Buscando la mesa…</p></div>`;
-    Net.mesa(cod, x => {
-      if (rol !== 'guest') return;
-      if (!x || x.cerrada) return noHay();
-      clearTimeout(lim); sala = x;
-      if (!visto1) { visto1 = true; guarda('mesa', { cod }); Net.poner('mesas/' + cod + '/gente/' + Net.cid, miDoc, fallo); }
-      if (!x.G) { G = null; return lobby(); }
-      if (!x.sillas.some(q => q && q.id === Net.cid)) { G = null; aviso = 'La partida ya empezó y no quedó lugar.'; return lobby(); }
-      if (!G) arrancar(x.G, 'guest'); else if (x.G.seq !== G.seq || x.G.evId !== G.evId || x.G.tipo.join() !== G.tipo.join()) { G = x.G; novedades(); pintar(); }
-    }, fallo);
+  function conectar() {
+    red = true; espera = {}; G = null; const mio0 = rol, c = cod;
+    Net.escuchar(c, (ms, inicial) => { if (rol === mio0 && cod === c) recibir(ms, inicial); },
+      () => { if (rol === mio0 && cod === c) volverConAviso(mio0 === 'host' ? 'La mesa se cerró.' : 'Quien abrió la mesa la cerró.'); });
+  }
+  const arrancaDe = m => T.nuevo(sala.n, sala.sillas.map((x, i) => x ? { nom: x.nom, tipo: 'human', who: x.id } : { nom: BOTS[i], tipo: 'bot' }), m.sem);
+  function recibir(ms, inicial) {
+    const propios = rol === 'host' && !(inicial && !sala); // el eco de lo que ya apliqué
+    if (!propios) {
+      const antes = G; let cambio = false, g = G;
+      for (const m of ms) if (m.f === 0 && Number.isInteger(m.k) && m.k >= k) espera[m.k] = espera[m.k] || m;
+      for (; espera[k]; delete espera[k++]) {
+        const m = espera[k];
+        if (m.t === 'sala' && [2, 4, 6].includes(m.n) && Array.isArray(m.si)) { sala = { n: m.n, sillas: Array.from({ length: m.n }, (_, i) => m.si[i] ? { id: String(m.si[i][0]), nom: limpio(m.si[i][1]) } : null) }; cambio = true; }
+        else if (m.t === 'ini' && sala) { G = arrancaDe(m); cambio = true; }
+        else if (m.t === 'x' && G && T.aplicar(G, m.s, String(m.a))) { cambio = true; if (antes === G && !inicial) novedades(); }
+      }
+      if (G && G !== antes) {
+        if (rol === 'guest' && !G.who.includes(cid)) return volverConAviso('La partida ya empezó y no quedó lugar.');
+        arrancar(G, rol);
+      } else if (cambio) G ? pintar() : lobby();
+      if (rol === 'host' && !sala) { sala = { n: cfg.n, sillas: Array(cfg.n).fill(null) }; sala.sillas[0] = { id: cid, nom: miNom() }; avisarSala(); lobby(); }
+    }
+    if (rol !== 'host') return;
+    let pedidos = ms.filter(m => m.f === 1 && m.id);
+    if (inicial) { const u = {}; pedidos.forEach(m => { u[m.id + (m.t === 'j')] = m; }); pedidos = Object.values(u); } // al recargar vale lo último de cada quien
+    pedidos.forEach(m => pedido(m, inicial));
+  }
+  function pedido(m, inicial) {
+    const id = String(m.id).slice(0, 6), i = sala.sillas.findIndex(x => x && x.id === id);
+    if (id === cid) return;
+    if (G) {
+      if (i < 0) return;
+      if (m.t === 'chau') hacer(i, 'bot');
+      else if (m.t === 'hola') { if (!inicial) hacer(i, 'humano'); }
+      else if (m.t === 'j' && m.s === i && G.tipo[i] === 'human' && (m.q === G.seq || G.fase === 'voto' && m.q >= G.voto0 && ['con', 'sin'].includes(m.a)) && T.legal(G, i).includes(m.a)) hacer(i, m.a);
+      return;
+    }
+    if (m.t === 'chau') { if (i < 0) return; sala.sillas[i] = null; }
+    else if (m.t === 'hola') {
+      const q = Number.isInteger(m.silla) && m.silla >= 0 && sala.sillas[m.silla] === null ? m.silla : -1;
+      if (i >= 0 && q < 0) return;
+      const l = q >= 0 ? q : sala.sillas.indexOf(null);
+      if (l < 0) return;
+      if (i >= 0) sala.sillas[i] = null;
+      sala.sillas[l] = { id, nom: limpio(m.nom) };
+    } else return;
+    avisarSala(); lobby();
   }
   function lobby() {
-    const yo = sala.sillas.findIndex(x => x && x.id === Net.cid);
+    capa.innerHTML = '';
+    const yo = sala.sillas.findIndex(x => x && x.id === cid);
     app.innerHTML = `<div class="panel" style="margin:auto"><h1>Mesa de ${sala.n / 2} vs ${sala.n / 2}</h1><p>Código para sentarse</p><div class="codigo">${esc(cod)}</div>
     <div class="asientos">${sala.sillas.map((x, i) => `<div class="asiento"><i class="dot t${i % 2}"></i><b>${x ? esc(x.nom) + (i === yo ? ' (vos)' : '') : 'Libre'}</b>${!x && rol === 'guest' ? `<button data-silla="${i}">Acá</button>` : '<span></span>'}</div>`).join('')}</div>
-    <p class="nota">Los de un mismo color son compañeros. ${rol === 'host' ? 'Las sillas libres las ocupa la máquina. No cierres esta página: la partida se maneja desde acá.' : 'Esperando que empiece quien abrió la mesa.'}</p>
-    <div class="fila">${rol === 'host' ? '<button class="p" data-do="largar">Empezar</button>' : ''}<button class="g" data-do="salir">Salir</button><claude-share></claude-share></div>${aviso ? `<p role="alert"><b>${esc(aviso)}</b></p>` : ''}</div>`;
+    <p class="nota">Los de un mismo color son compañeros. ${rol === 'host' ? 'Las sillas libres las ocupa la máquina. La partida se maneja desde acá: dejá esta página abierta.' : yo < 0 ? sala.sillas.includes(null) ? 'Pidiendo lugar…' : 'La mesa está completa.' : 'Esperando que empiece quien abrió la mesa.'}</p>
+    <div class="fila"><button data-do="copiar">Copiar invitación</button>${navigator.share ? '<button data-do="compartir">Compartir</button>' : ''}</div>
+    <div class="fila">${rol === 'host' ? '<button class="p" data-do="largar">Empezar</button>' : ''}<button class="g" data-do="salir">Salir</button></div>${red ? '' : '<p role="alert"><b>Sin conexión. Reintentando…</b></p>'}</div>`;
   }
+  const invitacion = () => `${location.origin}${location.pathname}?sala=${cod}`;
   function largar() {
-    arrancar(T.nuevo(sala.n, sala.sillas.map((x, i) => x ? { nom: x.nom, tipo: 'human', who: x.id } : { nom: BOTS[i], tipo: 'bot' })), 'host');
-    sala.G = G; publicar();
+    const sem = (Math.random() * 4294967296) | 0;
+    Net.enviar(0, { t: 'ini', k: k++, sem });
+    arrancar(arrancaDe({ sem }), 'host');
   }
 
   /* ---------- partido ---------- */
@@ -268,7 +292,7 @@
       if (G.fase === 'finMano' && mias().length) fin = `<button class="p" data-a="seguir">${sig}</button>`;
     }
     const verMano = mio(me) && !tapado ? T.mano(G, me) : [];
-    app.innerHTML = `<div class="juego"><div class="tanteador">${lado(0)}<div class="medio"><strong>${G.n === 6 ? (G.modo === 'punta' ? `Punta y hacha ${G.duelo + 1}/3` : 'Redondo') : 'A 30'}</strong>${G.flor ? 'Con flor' : 'Sin flor'}</div>${lado(1)}<button class="g" data-do="menu">Menú</button></div>
+    app.innerHTML = `<div class="juego"><div class="tanteador">${lado(0)}<div class="medio"><strong>${G.n === 6 ? (G.modo === 'punta' ? `Punta y hacha ${G.duelo + 1}/3` : 'Redondo') : 'A 30'}</strong>${red || rol === 'local' ? G.flor ? 'Con flor' : 'Sin flor' : 'Reconectando…'}</div>${lado(1)}<button class="g" data-do="menu">Menú</button></div>
     <div class="mesa n${G.n}">${G.nom.map((_, s) => silla(s)).join('')}<div class="centro" ${G.n === 2 ? '' : 'style="grid-area:2/2"'}><div class="bazas" aria-label="Bazas">${[0, 1, 2].map(i => `<i class="${r.res[i] === undefined ? '' : r.res[i] === -1 ? 'rp' : 'r' + r.res[i]}"></i>`).join('')}</div>${vale}</div></div>
     <div class="dock"><div class="mano">${verMano.map(c => `<button data-a="c:${c}" ${L.includes('c:' + c) ? '' : 'disabled'} aria-label="Jugar ${T.nombre(c)}">${carta(c)}</button>`).join('')}</div>
     <div class="acciones"><p aria-live="polite">${texto}</p>${acc.map(a => `<button class="${a === 'flor' ? 'f' : a === 'quiero' || a === 'truco' ? 'p' : ['no', 'mazo', 'achico'].includes(a) ? 'g' : ''}" data-a="${a}">${a === 'truco' ? rotTruco() : ROT[a]}</button>`).join('')}${fin}${aviso ? `<p role="alert">${esc(aviso)}</p>` : ''}</div></div></div>`;
@@ -325,7 +349,9 @@
     },
     retomar() { arrancar(lee('partida', null), 'local'); if (mias().length > 1 && G.fase === 'juego') { tapado = true; pintar(); } },
     crear, volver, largar, reglas, menu,
-    unirse() { cod = $('codigo').value.trim().toUpperCase(); aviso = ''; if (/^[A-Z]{4}$/.test(cod)) entrar(); else { aviso = 'El código son cuatro letras.'; inicio(); } },
+    unirse() { cod = $('codigo').value.trim().toUpperCase(); aviso = ''; if (/^[A-Z2-9]{5}$/.test(cod)) lee('mesa', null)?.cod === cod ? volver() : entrar(); else { aviso = 'El código tiene cinco letras o números.'; inicio(); } },
+    copiar() { const b = document.querySelector('[data-do=copiar]'); navigator.clipboard?.writeText(invitacion()).then(() => { b.textContent = 'Copiada'; }, () => { b.textContent = invitacion(); }); },
+    compartir() { navigator.share({ text: `¡Truco! Sentate a la mesa ${cod}: ${invitacion()}` }).catch(() => { }); },
     salir() { $('menu').close(); salir(); },
     destapar() { tapado = false; pintar(); },
     cerrarverso() { callar(); verso = null; tVerso = 0; pintar(); programar(); }
@@ -339,8 +365,8 @@
     else if (d.n) { cfg.n = +d.n; guarda('cfg', cfg); inicio(); }
     else if (d.tab) { cfg.tab = d.tab; aviso = ''; guarda('cfg', cfg); inicio(); }
     else if (d.hum) { cfg.hum[d.hum] = cfg.hum[d.hum] ? 0 : 1; guarda('cfg', cfg); inicio(); }
-    else if (d.silla) { miDoc = { ...miDoc, silla: +d.silla }; Net.poner('mesas/' + cod + '/gente/' + Net.cid, miDoc, fallo); }
-    else if (d.bot) { G.tipo[d.bot] = 'bot'; if (G.fase === 'voto') revisarVoto(); $('menu').close(); G.seq++; cambio(); }
+    else if (d.silla) { Net.enviar(1, { t: 'hola', id: cid, nom: miNom(), silla: +d.silla }); }
+    else if (d.bot) { $('menu').close(); hacer(+d.bot, 'bot'); }
   });
   document.addEventListener('input', e => {
     const d = e.target.dataset;
@@ -348,11 +374,5 @@
     if (e.target.id === 'voz') { cfg.canta = e.target.value; if (cfg.canta !== 'todo') callar(); guarda('cfg', cfg); }
     if (e.target.id === 'vel') { cfg.vel = +e.target.value; guarda('cfg', cfg); programar(); }
   });
-  const boot = d => {
-    inicio();
-    if (d?.rol === 'local' && lee('partida', null)) HACE.retomar();
-    Net.init().then(() => { if (rol) return; if (d?.rol && d.rol !== 'local' && Net.db && lee('mesa', null)) return volver(); const f = document.activeElement?.id, v = $('codigo')?.value; inicio(); if (f) $(f)?.focus(); if (v && $('codigo')) $('codigo').value = v; });
-  };
-  window.claude?.hot?.snapshot?.(() => ({ rol }));
-  window.claude?.hot?.ready ? window.claude.hot.ready(boot) : boot(window.claude?.hot?.data ?? {});
+  inicio();
 }

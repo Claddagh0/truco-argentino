@@ -9,7 +9,14 @@
   const tanto = c => num(c) >= 10 ? 0 : num(c);
   const nombre = c => ({ 1: 'Ancho', 10: 'Sota', 11: 'Caballo', 12: 'Rey' }[num(c)] || num(c)) + ' de ' + PALOS[palo(c)];
   const eq = s => s % 2;
-  const azar = n => Math.floor(Math.random() * n);
+  // Azar con semilla guardada en la partida: la misma semilla y las mismas jugadas dan siempre el mismo estado.
+  function rnd(G) {
+    G.rs = (G.rs + 0x6D2B79F5) | 0;
+    let t = Math.imul(G.rs ^ (G.rs >>> 15), 1 | G.rs);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+  const azar = (G, n) => Math.floor(rnd(G) * n);
 
   const VERSOS = [
     ['Por el río Paraná', 'venía navegando un piojo,', 'con un hachazo en el ojo', '¡y una flor en el ojal!'],
@@ -31,9 +38,9 @@
   const esFlor = m => m.every(c => palo(c) === palo(m[0]));
   const florDe = m => 20 + m.reduce((a, c) => a + tanto(c), 0);
 
-  function nuevo(n, jug) {
+  function nuevo(n, jug, semilla) {
     return {
-      v: 1, n, nom: jug.map(j => j.nom), tipo: jug.map(j => j.tipo), who: jug.map(j => j.who || ''),
+      v: 2, rs: (semilla ?? Math.random() * 4294967296) | 0, n, nom: jug.map(j => j.nom), tipo: jug.map(j => j.tipo), who: jug.map(j => j.who || ''),
       fase: 'voto', votos: {}, flor: null, empate: false, moneda: null, pts: [0, 0], mano: 0, dealer: 0,
       modo: 'redondo', duelo: 0, deal: {}, r: null, ev: [], evId: 0, seq: 0, voto0: 0, gana: null
     };
@@ -45,7 +52,7 @@
   function repartir(G) {
     const m = [];
     for (const p in PALOS) for (const x of NUMS) m.push(x + p);
-    for (let i = m.length - 1; i > 0; i--) { const j = azar(i + 1);[m[i], m[j]] = [m[j], m[i]]; }
+    for (let i = m.length - 1; i > 0; i--) { const j = azar(G, i + 1);[m[i], m[j]] = [m[j], m[i]]; }
     G.deal = {};
     for (let s = 0; s < G.n; s++) G.deal[s] = m.splice(0, 3);
     G.modo = G.n === 6 && G.mano % 2 === 1 && Math.max(...G.pts) < TOPE_PUNTA ? 'punta' : 'redondo';
@@ -174,14 +181,14 @@
     const r = G.r, t = eq(s);
     if (G.fase === 'voto') { G.votos[s] = a; cerrarVoto(G); return true; }
     if (a === 'moneda') {
-      G.moneda = azar(2); // 0 cara, 1 ceca
+      G.moneda = azar(G, 2); // 0 cara, 1 ceca
       G.dealer = (G.moneda - 1 + G.n) % G.n;
       G.fase = 'salio';
       return true;
     }
     if (a === 'seguir') { seguir(G); return true; }
     if (a === 'revancha') {
-      Object.assign(G, nuevo(G.n, G.nom.map((nom, i) => ({ nom, tipo: G.tipo[i], who: G.who[i] }))), { seq: G.seq, voto0: G.seq, evId: G.evId });
+      Object.assign(G, nuevo(G.n, G.nom.map((nom, i) => ({ nom, tipo: G.tipo[i], who: G.who[i] }))), { seq: G.seq, voto0: G.seq, evId: G.evId, rs: G.rs });
       return true;
     }
     if (a.startsWith('c:')) {
@@ -202,7 +209,7 @@
       r.ep = null;
       r.fl = r.seats.filter(x => conFlor(G, x));
       r.envDone = true;
-      ev(G, s, '¡Flor!', 'flor', { verso: azar(VERSOS.length) });
+      ev(G, s, '¡Flor!', 'flor', { verso: azar(G, VERSOS.length) });
       if (r.fl.every(x => eq(x) === t)) {
         r.fl.filter(x => x !== s).forEach(x => ev(G, x, '¡Yo también tengo flor!'));
         r.gano = { s: mejor(G, r.fl, florDe), k: 'flor' }; r.gano.v = florDe(G.deal[r.gano.s]);
@@ -238,12 +245,24 @@
     if (a === 'quiero') { r.nivel = lvl; r.dueño = t; } else cerrar(G, eq(by), lvl, ['', 'truco', 'retruco', 'vale cuatro'][lvl] + ' no querido');
     return true;
   }
+  // Todo lo que cambia una partida en línea pasa por acá, para que cada dispositivo la reproduzca igual.
+  function aplicar(G, s, a) {
+    if (a === 'bot' || a === 'humano') {
+      const t = a === 'bot' ? 'bot' : 'human';
+      if (!(s in G.tipo) || G.tipo[s] === t) return false;
+      G.tipo[s] = t; G.seq++;
+      if (G.fase === 'voto') cerrarVoto(G);
+      return true;
+    }
+    if (s === -1 && a === 'seguir') { if (G.fase !== 'finMano') return false; seguir(G); G.seq++; return true; }
+    return act(G, s, a);
+  }
   function cerrarVoto(G) {
     if (G.tipo.some((t, i) => t === 'human' && !(i in G.votos))) return;
-    G.tipo.forEach((t, i) => { if (!(i in G.votos)) G.votos[i] = Math.random() < .55 ? 'con' : 'sin'; });
+    G.tipo.forEach((t, i) => { if (!(i in G.votos)) G.votos[i] = rnd(G) < .55 ? 'con' : 'sin'; });
     const c = Object.values(G.votos).filter(x => x === 'con').length;
     G.empate = c * 2 === G.n;
-    G.flor = G.empate ? azar(2) === 0 : c * 2 > G.n;
+    G.flor = G.empate ? azar(G, 2) === 0 : c * 2 > G.n;
     G.fase = 'moneda';
   }
   function seguir(G) {
@@ -324,6 +343,6 @@
     return c && fuerza(c) >= 9 ? (fuerza(c) >= 11 ? nombre(c).toLowerCase() : 'un ' + num(c)) : 'nada';
   }
 
-  const T = { META, TOPE_PUNTA, PALOS, VERSOS, num, palo, fuerza, nombre, eq, nuevo, legal, act, bot, actores, mano, seguir, seña, envidoDe, florDe, esFlor, ganador, envQ, envNo, falta, jugo };
+  const T = { META, TOPE_PUNTA, PALOS, VERSOS, num, palo, fuerza, nombre, eq, nuevo, legal, act, aplicar, bot, actores, mano, seguir, seña, envidoDe, florDe, esFlor, ganador, envQ, envNo, falta, jugo };
   if (typeof module !== 'undefined') module.exports = T; else root.Truco = T;
 })(this);
