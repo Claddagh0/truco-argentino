@@ -83,6 +83,13 @@ dialog button.g{color:var(--tinta);box-shadow:inset 0 0 0 1.500px #2b121077;back
 dialog table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:6px 8px 6px 0;border-bottom:1px solid #2b121033}td+td,th+th{text-align:right}
 .orden{display:grid;grid-template-columns:repeat(auto-fill,minmax(72px,1fr));gap:12px 8px;--w:56px;font-size:13px}.orden div>span{display:flex}.orden .carta+.carta{margin-left:-38px}
 .menu{display:grid;gap:10px}
+.reparto{position:fixed;inset:0;z-index:10;overflow:hidden;cursor:pointer}
+.vuela{position:absolute;left:-22px;top:-34px;--w:44px;filter:drop-shadow(2px 3px 0 #5a2f1077)}
+.cartel{position:absolute;left:0;right:0;transform:translateY(-50%);background:var(--bordo);color:var(--crema);border-block:4px solid var(--sol);padding:12px 16px;text-align:center;display:grid;gap:2px;animation:cartel .3s ease-out}
+.cartel b{font:400 clamp(32px,7vw,48px)/1.05 "Berkshire Swash",serif;color:var(--sol)}
+.repartiendo .mano{min-width:calc(var(--w)*3 + 12px)}
+.repartiendo .dorsos,.repartiendo .jugadas>*{visibility:hidden}
+@keyframes cartel{from{opacity:0;transform:translateY(-50%) scaleY(.2)}}
 @media(max-width:760px){.n6 .dorsos{display:none}.inicio{grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr}.poster{min-height:210px}.poster .abanico{width:min(62%,250px);margin-top:18px}.panel{align-content:start}
 .dock{grid-template-columns:minmax(0,1fr);justify-items:center}.acciones{justify-content:center;text-align:center}.acciones button{padding:8px 12px}.tanteador{gap:6px}.medio{font-size:13px}.lado b{font-size:28px}.lado{gap:2px 6px}}
 @media(prefers-reduced-motion:reduce){*{animation-duration:.01s!important;animation-delay:0s!important}.globo{animation:none!important}}

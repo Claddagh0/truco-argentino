@@ -9,7 +9,7 @@
   const cfg = Object.assign({ n: 2, nom: ['', '', '', '', '', ''], hum: [1, 0, 0, 0, 0, 0], canta: 'todo',  vel: 1, tab: 'local' }, lee('cfg', {}));
   // rol: null | 'local' | 'host' | 'guest'
   let G = null, rol = null, cod = '', sala = null, me = 0, tapado = false, visto = 0, timer = 0, tVerso = 0, verso = null, aviso = '', mandada = -1, yaJugadas = new Set();
-  let cid = '', k = 0, espera = {}, red = true, girada = -1, hora = {};
+  let cid = '', k = 0, espera = {}, red = true, girada = -1, hora = {}, reparto = null, claveMano = '';
 
   /* ---------- voz y sonido ---------- */
   let tts = null, ac = null;
@@ -73,7 +73,7 @@
   function programar() {
     clearTimeout(timer);
     if (!G || rol === 'guest') return;
-    const esperaVerso = Math.max(0, tVerso - Date.now());
+    const esperaVerso = Math.max(0, tVerso - Date.now(), (reparto?.hasta || 0) - Date.now());
     if (G.fase === 'finMano' && G.modo === 'punta' && !G.r.seats.some(s => G.tipo[s] === 'human')) { timer = setTimeout(() => { hacer(-1, 'seguir'); }, 3200 / cfg.vel + esperaVerso); return; }
     if (G.fase !== 'juego') return;
     const as = T.actores(G);
@@ -116,9 +116,10 @@
       : `<input id="nom0" data-nom="0" maxlength="14" autocomplete="off" placeholder="Tu nombre" aria-label="Tu nombre" value="${esc(cfg.nom[0])}">${linea}<div class="fila"><button class="g" data-do="reglas">Reglamento</button></div>`}
     ${aviso ? `<p role="alert"><b>${esc(aviso)}</b></p>` : ''}</div></div>`;
   }
-  function arrancar(g, r) { G = g; rol = r; visto = G.evId; verso = null; tVerso = 0; mandada = -1; me = mias()[0] ?? 0; tapado = false; yaJugadas = new Set(); girada = -1; aviso = ''; pintar(); programar(); }
+  function arrancar(g, r) { quitarReparto(); claveMano = ''; G = g; rol = r; visto = G.evId; verso = null; tVerso = 0; mandada = -1; me = mias()[0] ?? 0; tapado = false; yaJugadas = new Set(); girada = -1; aviso = ''; pintar(); programar(); }
+  function quitarReparto() { if (reparto) { clearTimeout(reparto.t); reparto.el?.remove(); reparto = null; } }
   function salir() {
-    clearTimeout(timer);
+    clearTimeout(timer); quitarReparto();
     if (rol === 'guest') { const c = cod; Net.enviar(1, { t: 'chau', id: cid }).then(() => { if (!rol && Net.cod === c) Net.cortar(); }); }
     if (rol === 'host') { Net.cortar(); Net.borrar(cod); }
     if (rol !== 'local') guarda('mesa', null);
@@ -133,7 +134,7 @@
   const miNom = () => limpio(cfg.nom[0]);
   Net.onRed = ok => { if (red !== ok) { red = ok; if (rol && rol !== 'local') { G ? pintar() : sala && lobby(); } } };
   const avisarSala = () => Net.enviar(0, { t: 'sala', k: k++, n: sala.n, si: sala.sillas.map(x => x ? [x.id, x.nom] : 0) });
-  function volverConAviso(t) { clearTimeout(timer); Net.cortar(); guarda('mesa', null); rol = null; sala = null; G = null; verso = null; callar(); aviso = t; inicio(); }
+  function volverConAviso(t) { clearTimeout(timer); quitarReparto(); Net.cortar(); guarda('mesa', null); rol = null; sala = null; G = null; verso = null; callar(); aviso = t; inicio(); }
   async function crear() {
     aviso = ''; const n = cfg.n; app.innerHTML = '<div class="panel" style="margin:auto"><h1>Abriendo la mesa…</h1></div>';
     try { cod = await Net.crear(n); } catch { aviso = 'No se pudo abrir la mesa. Revisá la conexión y probá de nuevo.'; return inicio(); }
@@ -248,7 +249,7 @@
     const hace = e ? Date.now() - hora[e.id] : 0, reciente = e && hace < 4000;
     const mostrar = G.fase !== 'juego' && r.gano && r.gano.s === s && r.gano.v !== undefined;
     const señas = s !== me && G.tipo[s] === 'bot' && T.eq(s) === T.eq(me) && mio(me) && !tapado && on && G.fase === 'juego' && r.seats.includes(me);
-    return `<div class="silla ${turno ? 'turno' : ''} ${on ? '' : 'off'}" style="grid-area:${AREAS[G.n][d]}">
+    return `<div class="silla ${turno ? 'turno' : ''} ${on ? '' : 'off'}" data-silla-de="${s}" style="grid-area:${AREAS[G.n][d]}">
       <div class="chapa"><i class="dot t${s % 2}"></i><span>${esc(G.nom[s])}</span>${r.mano === s ? '<small>mano</small>' : ''}</div>
       ${d ? `<div class="dorsos">${dorso().repeat(quedan)}</div>` : ''}
       <div class="jugadas">${mostrar && !js ? G.deal[s].map(c => carta(c)).join('') : js || (señas ? `<span class="senia">Seña: ${T.seña(G, s)}</span>` : '')}</div>
@@ -258,6 +259,11 @@
   const rotTruco = () => ['', 'Truco', 'Quiero retruco', 'Quiero vale cuatro'][G.r.tp ? G.r.tp.lvl + 1 : G.r.nivel + 1];
   function pintar() {
     if (!G) return;
+    const clave = G.fase === 'juego' ? G.mano + '.' + G.duelo : G.fase === 'voto' ? '' : claveMano;
+    const empieza = clave && clave !== claveMano && !G.r.bazas[0].length && !G.r.tp && !G.r.ep && !G.r.fp;
+    claveMano = clave;
+    if (empieza || G.fase !== 'juego') quitarReparto();
+    if (empieza) reparto = { nuevo: true };
     if (rol === 'local') {
       const as = T.actores(G).filter(mio);
       if (as.length && !as.includes(me) && G.fase === 'juego') { me = as[0]; tapado = mias().length > 1; }
@@ -266,7 +272,49 @@
     if (G.r && G.fase !== 'voto' && G.fase !== 'moneda' && G.fase !== 'salio') pintarMesa();
     else app.innerHTML = '<div class="juego"></div>';
     if (foco) app.querySelector(`[data-a="${foco}"]`)?.focus();
+    if (empieza) repartir();
     pintarCapa();
+  }
+  /* Reparto al empezar cada mano. Va en una capa propia, encima de la mesa, así no se corta si la mesa se
+     repinta. Mientras dura no se ven cartas ni se puede jugar; tocando la pantalla se saltea. */
+  function golpecito(cuando) {
+    if (!ac || cfg.canta === 'no') return;
+    const n = ac.createBufferSource(), b = ac.createBuffer(1, 900, ac.sampleRate), d = b.getChannelData(0), g = ac.createGain();
+    for (let i = 0; i < 900; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / 900) ** 3;
+    n.buffer = b; g.gain.value = .12; n.connect(g).connect(ac.destination); n.start(ac.currentTime + cuando / 1000);
+  }
+  function finReparto() {
+    if (!reparto) return;
+    clearTimeout(reparto.t); reparto.el.remove(); reparto = null;
+    if (G) { pintar(); programar(); }
+  }
+  function repartir() {
+    const r = G.r, el = document.createElement('div'), quieto = matchMedia('(prefers-reduced-motion:reduce)').matches;
+    const nuevoDuelo = G.modo === 'punta' && G.duelo > 0, rit = rol === 'local' ? Math.max(1, cfg.vel) : 1;
+    const duelo = `${esc(G.nom[r.seats[0]])} contra ${esc(G.nom[r.seats[1]])}`;
+    el.className = 'reparto';
+    el.innerHTML = `<div class="cartel"><b>${nuevoDuelo ? 'Duelo ' + (G.duelo + 1) + ' de 3' : 'Mano ' + (G.mano + 1)}</b><span>${G.modo === 'punta' ? (nuevoDuelo ? '' : 'Punta y hacha: ') + duelo : `${G.n === 6 ? 'Redondo. ' : ''}Da ${esc(G.nom[G.dealer])}, sale ${esc(G.nom[r.mano])}`}</span></div>`;
+    document.body.append(el);
+    el.firstChild.style.top = app.querySelector(`[data-silla-de="${me}"] .chapa`).getBoundingClientRect().top - el.firstChild.offsetHeight / 2 - 8 + 'px'; // justo arriba de mi lugar, sin tapar las sillas
+    let dura = 1500 / rit;
+    if (!nuevoDuelo) {
+      const lugar = s => { const q = app.querySelector(`[data-silla-de="${s}"] .chapa`).getBoundingClientRect(); return { x: q.left + q.width / 2, y: q.bottom + 20 }; };
+      const dock = app.querySelector('.mano').getBoundingClientRect(), desde = lugar(G.dealer), paso = Math.min(120, 1500 / (3 * G.n)) / rit, vuelo = 340 / rit;
+      const veoMano = mio(me);
+      for (let i = 0; i < 3 * G.n; i++) {
+        const s = (G.dealer + 1 + i) % G.n, v = Math.floor(i / G.n), aMi = s === me && veoMano;
+        const a = aMi ? { x: dock.left + dock.width / 2 + (v - 1) * 62, y: dock.top + dock.height / 2 } : lugar(s);
+        if (!aMi) a.x += (v - 1) * 11;
+        const c = document.createElement('div'); c.className = 'vuela'; c.innerHTML = dorso(); el.append(c);
+        const fin = `translate(${a.x}px,${a.y}px) rotate(${(v - 1) * 7}deg) scale(${aMi ? 1.5 : .62})`;
+        if (quieto) c.style.transform = fin;
+        else c.animate([{ transform: `translate(${desde.x}px,${desde.y}px) rotate(-150deg) scale(.7)`, opacity: 0 }, { opacity: 1, offset: .15 }, { transform: fin, opacity: 1 }], { duration: vuelo, delay: i * paso, easing: 'cubic-bezier(.2,.7,.3,1)', fill: 'both' });
+        golpecito(i * paso);
+      }
+      dura = 3 * G.n * paso + vuelo + 550 / rit;
+    }
+    el.addEventListener('click', finReparto);
+    reparto = { el, hasta: Date.now() + dura, t: setTimeout(finReparto, dura) };
   }
   function pregunta() {
     const r = G.r, rival = s => esc(G.nom[s]);
@@ -276,7 +324,7 @@
     return `Te toca. Tenés ${G.flor && T.esFlor(G.deal[me]) ? 'flor de ' + T.florDe(G.deal[me]) : T.envidoDe(G.deal[me]) + ' de envido'}`;
   }
   function pintarMesa() {
-    const r = G.r, L = mio(me) && !tapado && mandada !== G.seq ? T.legal(G, me) : [];
+    const r = G.r, L = mio(me) && !tapado && !reparto && mandada !== G.seq ? T.legal(G, me) : [];
     const vale = ['', 'Truco querido', 'Retruco querido', 'Vale cuatro querido'][r.nivel];
     const acc = L.filter(a => !a.startsWith('c:') && a !== 'seguir' && a !== 'revancha');
     let texto = acc.length || L.length && G.fase === 'juego' ? pregunta() : '';
@@ -291,8 +339,9 @@
       const sig = G.modo === 'punta' && G.duelo < 2 ? 'Siguiente duelo' : 'Repartir';
       if (G.fase === 'finMano' && mias().length) fin = `<button class="p" data-a="seguir">${sig}</button>`;
     }
-    const verMano = mio(me) && !tapado ? T.mano(G, me) : [];
-    app.innerHTML = `<div class="juego"><div class="tanteador">${lado(0)}<div class="medio"><strong>${G.n === 6 ? (G.modo === 'punta' ? `Punta y hacha ${G.duelo + 1}/3` : 'Redondo') : 'A 30'}</strong>${red || rol === 'local' ? G.flor ? 'Con flor' : 'Sin flor' : 'Reconectando…'}</div>${lado(1)}<button class="g" data-do="menu">Menú</button></div>
+    const verMano = mio(me) && !tapado && !reparto ? T.mano(G, me) : [];
+    if (reparto) texto = G.duelo ? 'Empieza otro duelo' : 'Repartiendo…';
+    app.innerHTML = `<div class="juego ${reparto ? 'repartiendo' : ''}"><div class="tanteador">${lado(0)}<div class="medio"><strong>${G.n === 6 ? (G.modo === 'punta' ? `Punta y hacha ${G.duelo + 1}/3` : 'Redondo') : 'A 30'}</strong>${red || rol === 'local' ? G.flor ? 'Con flor' : 'Sin flor' : 'Reconectando…'}</div>${lado(1)}<button class="g" data-do="menu">Menú</button></div>
     <div class="mesa n${G.n}">${G.nom.map((_, s) => silla(s)).join('')}<div class="centro" ${G.n === 2 ? '' : 'style="grid-area:2/2"'}><div class="bazas" aria-label="Bazas">${[0, 1, 2].map(i => `<i class="${r.res[i] === undefined ? '' : r.res[i] === -1 ? 'rp' : 'r' + r.res[i]}"></i>`).join('')}</div>${vale}</div></div>
     <div class="dock"><div class="mano">${verMano.map(c => `<button data-a="c:${c}" ${L.includes('c:' + c) ? '' : 'disabled'} aria-label="Jugar ${T.nombre(c)}">${carta(c)}</button>`).join('')}</div>
     <div class="acciones"><p aria-live="polite">${texto}</p>${acc.map(a => `<button class="${a === 'flor' ? 'f' : a === 'quiero' || a === 'truco' ? 'p' : ['no', 'mazo', 'achico'].includes(a) ? 'g' : ''}" data-a="${a}">${a === 'truco' ? rotTruco() : ROT[a]}</button>`).join('')}${fin}${aviso ? `<p role="alert">${esc(aviso)}</p>` : ''}</div></div></div>`;
@@ -312,7 +361,7 @@
         : `<h2>¿Quién empieza?</h2><p>Cara (el sol), sale ${esc(equipo(0))}. Ceca (el número), sale ${esc(equipo(1))}.</p><button class="p" data-a="moneda">Tirar la moneda</button>`}</div>`;
     } else if (verso) h = `<div><div>${FLOR}</div><p><b>${esc(G.nom[verso.s])} canta flor</b></p><div class="copla">${verso.v.map(esc).join('<br>')}</div><button data-do="cerrarverso">Seguir</button></div>`;
     else if (G.fase === 'fin') h = `<div><h2>${G.n === 2 ? 'Ganó ' + esc(equipo(G.gana)) : esc({ Nosotros: 'Ganamos', Ellos: 'Ganaron ellos' }[equipo(G.gana)] || 'Ganaron los ' + equipo(G.gana))}</h2><p style="font-size:22px"><b>${G.pts[G.gana]} a ${G.pts[1 - G.gana]}</b></p><div class="fila" style="justify-content:center"><button class="p" data-a="revancha">Revancha</button><button class="g" data-do="salir">Volver al inicio</button></div></div>`;
-    else if (tapado) h = `<div><h2>Le toca a ${esc(G.nom[me])}</h2><p>Pasale el dispositivo, sin mirar.</p><button class="p" data-do="destapar">Soy ${esc(G.nom[me])}, ver mis cartas</button></div>`;
+    else if (tapado && !reparto) h = `<div><h2>Le toca a ${esc(G.nom[me])}</h2><p>Pasale el dispositivo, sin mirar.</p><button class="p" data-do="destapar">Soy ${esc(G.nom[me])}, ver mis cartas</button></div>`;
     capa.innerHTML = h ? `<div class="capa ${verso && !['voto', 'moneda', 'salio'].includes(G.fase) ? 'verso' : ''}">${h}</div>` : '';
   }
 
